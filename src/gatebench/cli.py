@@ -28,6 +28,7 @@ from gatebench.data import (
 )
 from gatebench.matrix import noise_floor_items, parse_shard, run_items
 from gatebench.prompts import list_prompts, load_labels, load_prompt
+from gatebench.scenarios import load_arena_config, run_arena
 
 
 def _study(args: argparse.Namespace) -> tuple:
@@ -111,6 +112,9 @@ def _parser() -> argparse.ArgumentParser:
     matrix.add_argument("--shard", default="0/1", metavar="i/N")
     matrix.add_argument("--max-requests", type=int)
     commands.add_parser("consolidate", parents=[paths], help="write one Parquet file per split")
+    arena = commands.add_parser("arena", help="play gates on synthetic scenarios (CPU)")
+    arena.add_argument("--config", type=Path, required=True)
+    arena.add_argument("--out", type=Path, default=Path("results/arena"))
     prompts = commands.add_parser("prompts", help="the prompt store")
     prompts.add_subparsers(dest="action", required=True).add_parser("list", parents=[paths])
     return parser
@@ -128,6 +132,14 @@ def _run(args: argparse.Namespace) -> None:
         if args.max_requests is not None and args.max_requests < 0:
             raise ValueError("--max-requests cannot be negative")
         asyncio.run(_matrix(args))
+    elif args.command == "arena":
+        table = run_arena(load_arena_config(args.config))
+        args.out.mkdir(parents=True, exist_ok=True)
+        path = args.out / f"{args.config.stem}.csv"
+        table.to_csv(path, index=False)
+        columns = [c for c in table.columns if not c.endswith("_se")]
+        print(table[columns].T.to_string(header=False))
+        print(f"written: {path}")
     elif args.command == "consolidate":
         model = read_manifest(args.results)["model"]
         if model is None:

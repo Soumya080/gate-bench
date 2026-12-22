@@ -107,6 +107,9 @@ gatebench/
     matrix.py     # which (prompt, split, case, sample) items to run; sharding
     truth.py      # held-out effect per candidate (section 10)
     gates.py      # the four rules (section 11), pure functions
+    arena.py      # gate interface, outcome source interface, multi-round loop (section 17)
+    synthetic.py  # synthetic source with known true effects
+    scenarios.py  # arena YAML and CSV output
     replay.py     # Monte Carlo over configs (section 11), vectorized numpy
     plots.py      # figures and CSVs (section 12)
     cli.py
@@ -422,6 +425,7 @@ Re-running the notebook after a disconnect resumes the work.
 | M0 | Scaffold, config, `gb prepare` with correct counts, prompt rendering test passes | Dec 22 |
 | M1 | Client, cache, `gb matrix --stage noise_floor` works locally on Ollama (smoke); noise floor run on Colab at full validation size | Dec 23 |
 | M2 | Proposer and the whole smoke profile run end to end locally; resume and sharding tests pass | Dec 23 |
+| M2.5 | Gate arena (section 17), CPU only, and its theory tests pass | before M3 |
 | M3 | Gates, replay and synthetic tests pass; **pilot** run on Colab finishes; `gb status` gives measured req/s | Dec 24 |
 | — | **Soumy:** prediction paragraph written before looking at pilot results; checks the pilot truth spread with Claude and approves the full run | Dec 24 |
 | M4 | **Full** run finished across Colab and Modal shards; `consolidate` is clean | Dec 25–27 |
@@ -439,3 +443,43 @@ If the pilot's measured throughput says the full run needs more than about 35 L4
 - Soumy's own gate
 - any Beaker hosted run
 - any interpretation text
+
+---
+
+## 17. Gate arena (`gb arena --config X.yaml`) [research definitions, Soumy to confirm]
+
+CPU only. New gate methods are Soumy's to write; the arena ships only the four §11 rules.
+
+**Gate interface** (`arena.py`): `start_round(candidate_ids, baseline_id)`, then repeat `next_request()` until it returns `None` (STOP), with each answer delivered by `observe(request, outcomes)`, then `decision()`.
+- A request is `(candidate_id, n_cases)`, with optional `reps` (runs, default 1), `baseline_reps` (baseline runs, default `reps`) and `split` (`gate` or `validation`).
+- It reveals the *next* n cases of that candidate's stream, so sequential gates ask in pieces. A stream is the candidate's seen cases (if `seen`) followed by one pool order shared by all candidates.
+- **Cost** is the number of distinct (prompt, split, case, run) outcomes revealed in a round. A baseline outcome shared by several candidates counts once. Nothing is carried over between rounds.
+- For the gate split this gives the §11 counts. `val_checkpoint` differs: the arena also counts the baseline's validation run (`validation` outcomes, once).
+
+**Sources.** `synthetic.py` now. Cached CLINC150 outcomes later, behind the same interface.
+
+**Synthetic generator** (all values set in the YAML):
+- Baseline chance of a correct answer per case: `p ~ Beta`, mean `base_accuracy`, std `difficulty_spread`.
+- Candidate effects `d`: a mixture of normals (`effects`), clipped to `[-mean, 1 - mean]`, relative to the current baseline.
+- A candidate has `p + d(1-p)/(1-mean)` if `d > 0`, else `p(1 + d/mean)`. So its true effect (expected accuracy change over the case population, without the bump) is exactly `d`. Every case moves in the direction of `d`.
+- `run_noise`: the share of runs that are fresh draws. The others repeat the case's fixed draw, which all prompts share. At 0, identical prompts give identical outcomes.
+- `overfit_bump`: added to a candidate's `p` on its own seen cases only.
+- Seen cases are new cases drawn in proportion to the current baseline's failure chance. Their gate runs are fresh.
+- The gate pool and validation cases stay the same across rounds. Seen cases are new each round.
+
+**Rounds.** After an accept, the accepted candidate is the new baseline for the rest of the run.
+
+**Metrics** per scenario and gate, each with a Monte Carlo SE that treats runs as independent. A candidate *improves* if `d > improve_threshold` (default 0).
+- `false_accept_rate_per_round`: rounds that accept a non-improving candidate, over all rounds
+- `false_accept_rate_per_run`: runs with at least one false accept
+- `harmful_accept_rate_per_round`: accepted `d < -improve_threshold`
+- `accept_rate_per_round`
+- `miss_rate`: no accept, over rounds where some candidate improves
+- `mean_cost_per_round`, `mean_cost_per_run`
+- `cumulative_true_gain`: sum of the true effects of accepted edits, mean over runs
+
+**Theory tests** (every candidate equals the baseline, `run_noise: 1`, K=1 unless said):
+- `paired` accepts at `alpha`; at K=10, between `alpha` and `1-(1-alpha)^10`.
+- `paired_holm` stays at or below `alpha` at every K.
+- `noise_floor` with r = S accepts at `P(t_{S-1} > k_sd * sqrt(r/2))`, about 0.067 for S=3, `k_sd`=2.
+- `val_checkpoint` accepts at the `noise_floor` rate times `(1 + P(validation tie)) / 2`.

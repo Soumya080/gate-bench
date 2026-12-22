@@ -9,6 +9,7 @@ uv run gb prompts list
 uv run gb serve-check
 uv run gb matrix --profile smoke --stage noise_floor
 uv run gb consolidate
+uv run gb arena --config configs/arena_example.yaml
 uv run pytest -q
 uv run ruff check
 uv run ruff format --check

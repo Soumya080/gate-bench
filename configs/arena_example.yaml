@@ -1,0 +1,28 @@
+# Example only. Every value here is a placeholder to be replaced; none is a study choice.
+seed: 0
+runs: 200
+rounds: 5
+
+gates:
+  - {rule: noise_floor, n: 100, r: 3}
+  - {rule: paired, n: 100, r: 3}
+  - {rule: paired_holm, n: 100, r: 3}
+  - {rule: val_checkpoint, n: 100, r: 3}
+
+scenarios:
+  - name: example
+    base_accuracy: 0.7      # mean chance the starting baseline answers a case correctly
+    difficulty_spread: 0.3  # std of that chance across cases
+    run_noise: 1.0          # share of runs that are fresh draws (0: fully repeatable)
+    effects:                # true effect of a candidate on accuracy: mixture of normals
+      - {weight: 0.7, mean: 0.0, sd: 0.01}
+      - {weight: 0.3, mean: 0.02, sd: 0.01}
+    candidates_per_round: 10
+    overfit_bump: 0.2       # added on a candidate's own seen cases only
+    seen: true
+    seen_per_candidate: 20
+    gate_pool: 1000
+    validation: 1000
+    samples: 3
+    seed_validation_runs: 5
+    improve_threshold: 0.0  # improves if effect > this; harms if effect < minus this
