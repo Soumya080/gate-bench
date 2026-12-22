@@ -75,6 +75,8 @@ class Config(_Strict):
             raise ValueError("grid K exceeds candidates")
         if max(grids.r) > self.samples:
             raise ValueError("grid r exceeds samples")
+        if True in grids.seen and min(grids.n) <= self.seen_per_candidate:
+            raise ValueError("seen=true needs every grid n above seen_per_candidate")
         return self
 
 

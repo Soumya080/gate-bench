@@ -4,7 +4,13 @@ version = "0.1.0"
 description = "How often do acceptance gates in a prompt hill-climbing loop accept a non-improvement?"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.11,<3", "pyyaml>=6,<7"]
+dependencies = [
+    "httpx>=0.28,<1",
+    "pandas>=2.2",
+    "pyarrow>=17",
+    "pydantic>=2.11,<3",
+    "pyyaml>=6,<7",
+]
 
 [project.scripts]
 gb = "gatebench.cli:main"

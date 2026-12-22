@@ -1,24 +1,148 @@
 """The `gb` command."""
 
 import argparse
+import asyncio
 import json
+import sys
+from dataclasses import asdict
 from pathlib import Path
 
-from gatebench.config import load_config
-from gatebench.data import prepare
+from gatebench.cache import consolidate, model_slug
+from gatebench.client import (
+    RequestRejected,
+    TransportError,
+    ask,
+    make_http,
+    probe_server,
+    request_seed,
+)
+from gatebench.config import Config, load_config
+from gatebench.data import (
+    build_pools,
+    check_manifest,
+    ensure_cookbook,
+    load_data,
+    prepare,
+    read_manifest,
+    record_server,
+)
+from gatebench.matrix import noise_floor_items, parse_shard, run_items
+from gatebench.prompts import list_prompts, load_labels, load_prompt
+
+
+def _study(args: argparse.Namespace) -> tuple:
+    """Config, labels, data and seed prompt, shared by the commands that call the model."""
+    config = load_config(args.configs / f"{args.profile}.yaml")
+    labels = load_labels(ensure_cookbook(args.third_party))
+    splits, data_sha256 = load_data(args.data)
+    seeds = [pid for pid, role, _ in list_prompts(args.results) if role == "seed"]
+    if len(seeds) != 1:
+        raise RuntimeError(f"expected one seed prompt in {args.results}: run `gb prepare`")
+    return config, labels, splits, data_sha256, seeds[0]
+
+
+async def _serve_check(args: argparse.Namespace) -> None:
+    config, labels, splits, data_sha256, seed_id = _study(args)
+    case = splits["validation"][0]
+    async with make_http() as http:
+        server = await probe_server(http, config.backend)
+        answer = await ask(
+            http,
+            config.backend,
+            config.sampling,
+            labels,
+            load_prompt(args.results, seed_id),
+            case["input"]["text"],
+            request_seed(seed_id, case["id"], 0),
+        )
+    record_server(args.results, config, data_sha256, server)
+    print(json.dumps({**server, "case": case["id"], "expected": case["expected"]["intent"],
+                      "answer": asdict(answer)}, indent=2))  # fmt: skip
+
+
+async def _matrix(args: argparse.Namespace) -> None:
+    config, labels, splits, data_sha256, seed_id = _study(args)
+    _check_pools(args.data, config, splits)
+    pools = build_pools(splits, config)
+    items = noise_floor_items(seed_id, pools["validation"], config.seed_validation_runs)
+    async with make_http() as http:
+        check_manifest(args.results, config, data_sha256, await probe_server(http, config.backend))
+        stats = await run_items(
+            items,
+            http=http,
+            config=config,
+            labels=labels,
+            prompts={seed_id: load_prompt(args.results, seed_id)},
+            rows={row["id"]: row for row in splits["validation"]},
+            model_dir=args.results / "outcomes" / model_slug(config.backend.model),
+            shard=parse_shard(args.shard),
+            max_requests=args.max_requests,
+        )
+    print(json.dumps(asdict(stats), indent=2))
+    if stats.transport_failures:
+        raise RuntimeError("some calls failed and were not recorded; run again to retry them")
+
+
+def _check_pools(data_dir: Path, config: Config, splits: dict) -> None:
+    path = data_dir / "pools.json"
+    if json.loads(path.read_text(encoding="utf-8")) != build_pools(splits, config):
+        raise RuntimeError(f"{path} is for another profile: run `gb prepare` again")
+
+
+def _parser() -> argparse.ArgumentParser:
+    paths = argparse.ArgumentParser(add_help=False)
+    paths.add_argument("--configs", type=Path, default=Path("configs"))
+    paths.add_argument("--third-party", type=Path, default=Path("third_party"))
+    paths.add_argument("--data", type=Path, default=Path("data"))
+    paths.add_argument("--results", type=Path, default=Path("results"))
+    profile = argparse.ArgumentParser(add_help=False)
+    profile.add_argument("--profile", choices=("smoke", "pilot", "full"), required=True)
+
+    parser = argparse.ArgumentParser(prog="gb")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        "prepare", parents=[paths, profile], help="clone the cookbook, build data and manifest"
+    )
+    commands.add_parser(
+        "serve-check", parents=[paths], help="send one case and record the server"
+    ).add_argument("--profile", choices=("smoke", "pilot", "full"))
+    matrix = commands.add_parser("matrix", parents=[paths, profile], help="run model calls")
+    matrix.add_argument("--stage", choices=("noise_floor",), required=True)
+    matrix.add_argument("--shard", default="0/1", metavar="i/N")
+    matrix.add_argument("--max-requests", type=int)
+    commands.add_parser("consolidate", parents=[paths], help="write one Parquet file per split")
+    prompts = commands.add_parser("prompts", help="the prompt store")
+    prompts.add_subparsers(dest="action", required=True).add_parser("list", parents=[paths])
+    return parser
+
+
+def _run(args: argparse.Namespace) -> None:
+    if args.command == "prepare":
+        config = load_config(args.configs / f"{args.profile}.yaml")
+        print(json.dumps(prepare(config, args.third_party, args.data, args.results), indent=2))
+    elif args.command == "serve-check":
+        # Without --profile, use the one the results directory was prepared for.
+        args.profile = args.profile or read_manifest(args.results)["profile"]
+        asyncio.run(_serve_check(args))
+    elif args.command == "matrix":
+        if args.max_requests is not None and args.max_requests < 0:
+            raise ValueError("--max-requests cannot be negative")
+        asyncio.run(_matrix(args))
+    elif args.command == "consolidate":
+        model = read_manifest(args.results)["model"]
+        if model is None:
+            raise RuntimeError("nothing to consolidate: no server recorded yet")
+        print(json.dumps(consolidate(args.results / "outcomes" / model_slug(model)), indent=2))
+    else:
+        for pid, role, chars in list_prompts(args.results):
+            print(f"{pid}  {role:<9}  {chars} chars")
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="gb")
-    commands = parser.add_subparsers(dest="command", required=True)
-    prep = commands.add_parser("prepare", help="clone the cookbook, build data, pools and manifest")
-    prep.add_argument("--profile", choices=("smoke", "pilot", "full"), required=True)
-    prep.add_argument("--configs", type=Path, default=Path("configs"))
-    prep.add_argument("--third-party", type=Path, default=Path("third_party"))
-    prep.add_argument("--data", type=Path, default=Path("data"))
-    prep.add_argument("--results", type=Path, default=Path("results"))
-    args = parser.parse_args(argv)
-
-    config = load_config(args.configs / f"{args.profile}.yaml")
-    counts = prepare(config, args.third_party, args.data, args.results)
-    print(json.dumps(counts, indent=2))
+    args = _parser().parse_args(argv)
+    try:
+        _run(args)
+    except KeyboardInterrupt:
+        sys.exit("interrupted; finished calls are saved, run again to resume")
+    except (RuntimeError, ValueError, RequestRejected, TransportError) as exc:
+        sys.exit(f"error: {exc}")

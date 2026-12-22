@@ -315,8 +315,10 @@ Write `results/truth.csv` with: candidate, delta, se, margin, class, edit_type a
 **One draw** for config `(rule, n, K, r, seen)`:
 1. Sample K candidates from the C candidates without replacement.
 2. Sample a shared pool set P from `gate_pool` without replacement.
+   - Let `s = seen_per_candidate`.
    - When `seen=false`, P has n cases and every candidate's gate set is P.
-   - When `seen=true`, P has n − 20 cases and each candidate's gate set is its own 20 seen cases plus P. This requires n > 20.
+   - When `seen=true`, P has n − s cases and each candidate's gate set is its own s seen cases plus P. This requires n > s.
+   - When `seen=true`, the seed is scored on each candidate's own gate set, using the seed's cached outcomes on the union of seen cases (and on P). `sd_seed` and the per-case differences use that same set, so they differ per candidate.
 3. For each (prompt, case), pick r of the S cached samples without replacement, independently for candidate and seed. A case's score is the mean over its r samples.
 4. Compute these for each candidate on its gate set:
    - `acc_c` and `acc_s`, the seed scored on the same cases with its own r samples
@@ -339,7 +341,9 @@ Write `results/truth.csv` with: candidate, delta, se, margin, class, edit_type a
    - the best delta among the K (oracle)
    - the model calls used:
      - candidates: `K·n·r` (in seen mode, still n cases per candidate)
-     - seed: `n·r`, plus `n·S` for `noise_floor` and `val_checkpoint`
+     - seed, `seen=false`: `n·r_seed`
+     - seed, `seen=true`: `(n − s)·r_seed + K·s·r_seed`
+     - `r_seed` = S for `noise_floor` and `val_checkpoint` (they need reruns), else `r_seed` = r
      - plus `validation_size × (number of candidates passing noise_floor)` for `val_checkpoint`
 
 **Metrics per config** (B = `draws`), each with its Monte Carlo SE, `sqrt(p(1−p)/B)`:

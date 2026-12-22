@@ -41,7 +41,14 @@ def test_hash_ignores_backend_but_not_study_settings() -> None:
 
 
 @pytest.mark.parametrize(
-    "change", [{"gate_pool": 10}, {"candidates": 1}, {"samples": 1}, {"failure_pool": 15_100}]
+    "change",
+    [
+        {"gate_pool": 10},
+        {"candidates": 1},
+        {"samples": 1},
+        {"failure_pool": 15_100},
+        {"seen_per_candidate": 30},
+    ],
 )
 def test_rejects_settings_that_do_not_fit(change: dict) -> None:
     with pytest.raises(ValidationError):

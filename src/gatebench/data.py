@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from gatebench.config import HELDOUT_ROWS, TRAIN_ROWS, VALIDATION_ROWS, Config, config_hash
+from gatebench.prompts import load_prompt_files, save_prompt
 
 COOKBOOK_URL = "https://github.com/rilixai/beaker-cookbook"
 COOKBOOK_COMMIT = "c108aeb7d02912fe88e19713c62be578d000a3db"
@@ -89,35 +90,86 @@ def write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-def write_manifest(results_dir: Path, config: Config, data_sha256: dict[str, str]) -> None:
-    """Create the manifest, or check an existing one. Never mixes two studies."""
-    fixed = {
+def load_data(data_dir: Path) -> tuple[dict[str, list[Row]], dict[str, str]]:
+    """The three splits and the sha256 of each file."""
+    paths = {name: data_dir / "clinc150" / file for name, (file, _) in SPLITS.items()}
+    splits = {name: load_split(paths[name], rows) for name, (_, rows) in SPLITS.items()}
+    return splits, {name: file_sha256(path) for name, path in paths.items()}
+
+
+def study_fields(config: Config, data_sha256: dict[str, str]) -> dict[str, Any]:
+    return {
         "cookbook_commit": COOKBOOK_COMMIT,
         "data_sha256": data_sha256,
         "profile": config.profile,
         "config_hash": config_hash(config),
         "sampling": config.sampling.model_dump(mode="json"),
     }
+
+
+SERVER_FIELDS = ("model", "backend", "vllm_version", "structured_output")
+
+
+def read_manifest(results_dir: Path) -> dict[str, Any]:
+    path = results_dir / "manifest.json"
+    if not path.exists():
+        raise RuntimeError(f"{path} is missing: run `gb prepare` first")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _refuse_changes(results_dir: Path, manifest: dict, expected: dict) -> None:
+    changed = [
+        f"{key} (manifest {manifest.get(key)!r}, now {value!r})"
+        for key, value in expected.items()
+        if manifest.get(key) != value
+    ]
+    if changed:
+        raise RuntimeError(
+            f"{results_dir / 'manifest.json'} was written with a different "
+            f"{'; '.join(changed)}. Use another --results."
+        )
+
+
+def write_manifest(results_dir: Path, config: Config, data_sha256: dict[str, str]) -> None:
+    """Create the manifest, or check an existing one. Never mixes two studies."""
+    fixed = study_fields(config, data_sha256)
     path = results_dir / "manifest.json"
     if path.exists():
-        existing = json.loads(path.read_text(encoding="utf-8"))
-        changed = [key for key, value in fixed.items() if existing.get(key) != value]
-        if changed:
-            raise RuntimeError(
-                f"{path} was written with a different {', '.join(changed)}. Use another --results."
-            )
+        _refuse_changes(results_dir, read_manifest(results_dir), fixed)
         return
-    # model, backend and vllm_version are filled in by `gb serve-check`.
-    write_json(path, {**fixed, "model": None, "backend": None, "vllm_version": None})
+    # The server fields are filled in by `gb serve-check`.
+    write_json(path, {**fixed, **dict.fromkeys(SERVER_FIELDS)})
+
+
+def record_server(
+    results_dir: Path, config: Config, data_sha256: dict[str, str], server: dict[str, Any]
+) -> None:
+    """Fill in the server fields once. A different server afterwards is refused."""
+    manifest = read_manifest(results_dir)
+    _refuse_changes(results_dir, manifest, study_fields(config, data_sha256))
+    if manifest.get("model") is None:
+        write_json(results_dir / "manifest.json", {**manifest, **server})
+    else:
+        _refuse_changes(results_dir, manifest, server)
+
+
+def check_manifest(
+    results_dir: Path, config: Config, data_sha256: dict[str, str], server: dict[str, Any]
+) -> None:
+    """The guard before appending results: study settings and the live server must match."""
+    manifest = read_manifest(results_dir)
+    if manifest.get("model") is None:
+        raise RuntimeError("the manifest has no server recorded: run `gb serve-check` first")
+    _refuse_changes(results_dir, manifest, {**study_fields(config, data_sha256), **server})
 
 
 def prepare(config: Config, third_party: Path, data_dir: Path, results_dir: Path) -> dict[str, int]:
     recipe_dir = ensure_cookbook(third_party)
     clinc_dir = data_dir / "clinc150"
     run_cookbook_prepare(recipe_dir, clinc_dir)
-    paths = {name: clinc_dir / file for name, (file, _) in SPLITS.items()}
-    splits = {name: load_split(paths[name], rows) for name, (_, rows) in SPLITS.items()}
-    write_manifest(results_dir, config, {name: file_sha256(path) for name, path in paths.items()})
+    splits, data_sha256 = load_data(data_dir)
+    write_manifest(results_dir, config, data_sha256)
+    save_prompt(results_dir, *load_prompt_files(recipe_dir / "prompts"), role="seed")
     pools = build_pools(splits, config)
     write_json(data_dir / "pools.json", pools)
     return {name: len(ids) for name, ids in pools.items()}
