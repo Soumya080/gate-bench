@@ -1,0 +1,36 @@
+profile: smoke
+
+candidates: 2
+gate_pool: 50
+failure_pool: 50
+heldout: 50
+validation: 50
+seen_per_candidate: 10
+samples: 2
+seed_validation_runs: 2
+
+sampling:
+  temperature: 0.8
+  top_p: 1.0
+  max_tokens: 48
+
+replay:
+  draws: 2000
+  alpha: 0.05
+  k_sd: 2.0
+  margin_se: 2.0
+  replay_seed: 0
+  grids:
+    n: [30, 50]
+    K: [1, 2]
+    r: [1, 2]
+    seen: [false, true]
+    rules: [noise_floor, paired, paired_holm, val_checkpoint]
+
+# Local Ollama. Smoke tests only: nothing from this backend goes in the study.
+backend:
+  name: ollama
+  base_url: http://localhost:11434/v1
+  model: qwen2.5:1.5b
+  concurrency: 4
+  structured_output: json_schema

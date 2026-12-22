@@ -1,0 +1,35 @@
+profile: pilot
+
+candidates: 10
+gate_pool: 1000
+failure_pool: 1000
+heldout: 2000
+validation: 1000
+seen_per_candidate: 20
+samples: 3
+seed_validation_runs: 5
+
+sampling:
+  temperature: 0.8
+  top_p: 1.0
+  max_tokens: 48
+
+replay:
+  draws: 2000
+  alpha: 0.05
+  k_sd: 2.0
+  margin_se: 2.0
+  replay_seed: 0
+  grids:
+    n: [30, 100, 300]
+    K: [5, 10]
+    r: [1, 3]
+    seen: [false, true]
+    rules: [noise_floor, paired, paired_holm, val_checkpoint]
+
+backend:
+  name: vllm
+  base_url: http://localhost:8000/v1
+  model: Qwen/Qwen2.5-7B-Instruct
+  concurrency: 32
+  structured_output: json_schema

@@ -1,0 +1,30 @@
+[project]
+name = "gatebench"
+version = "0.1.0"
+description = "How often do acceptance gates in a prompt hill-climbing loop accept a non-improvement?"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["pydantic>=2.11,<3", "pyyaml>=6,<7"]
+
+[project.scripts]
+gb = "gatebench.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gatebench"]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["third_party", "data", "results"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
