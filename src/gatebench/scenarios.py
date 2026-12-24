@@ -29,6 +29,7 @@ class ArenaConfig(_Strict):
     seed: int
     runs: PositiveInt
     rounds: PositiveInt
+    min_gain: float = Field(default=0.0, ge=0)
     gates: list[GateSpec] = Field(min_length=1)
     scenarios: list[Scenario] = Field(min_length=1)
 
@@ -75,7 +76,7 @@ def run_arena(config: ArenaConfig) -> pd.DataFrame:
                 source,
                 config.runs,
                 config.rounds,
-                scenario.improve_threshold,
+                config.min_gain,
                 config.seed,
             )
             table.append(
@@ -84,6 +85,7 @@ def run_arena(config: ArenaConfig) -> pd.DataFrame:
                     **spec.model_dump(),
                     "runs": config.runs,
                     "rounds": config.rounds,
+                    "min_gain": config.min_gain,
                     **summarize(totals),
                 }
             )

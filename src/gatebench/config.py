@@ -38,6 +38,7 @@ class Replay(_Strict):
     alpha: float = Field(gt=0, lt=1)
     k_sd: PositiveFloat
     margin_se: PositiveFloat
+    min_gain: float = Field(default=0.0, ge=0)  # section 10; does not affect model calls
     replay_seed: int
     grids: Grids
 
@@ -48,6 +49,13 @@ class Backend(_Strict):
     model: str
     concurrency: PositiveInt
     structured_output: Literal["json_schema", "json_object", "none"]
+    dtype: Literal["float16"] | None = None  # vLLM launch dtype
+
+    @model_validator(mode="after")
+    def vllm_is_float16(self) -> Self:
+        if self.name == "vllm" and self.dtype != "float16":
+            raise ValueError("vllm backends must set dtype: float16")
+        return self
 
 
 class Config(_Strict):
@@ -85,7 +93,11 @@ def load_config(path: Path) -> Config:
 
 
 def config_hash(config: Config) -> str:
-    """Hash of the study settings. The backend is recorded separately in the manifest."""
-    payload = config.model_dump(mode="json", exclude={"backend"})
+    """Hash of the study settings. The backend is recorded separately in the manifest.
+
+    min_gain only classifies results afterwards, so setting it late does not orphan them.
+    """
+    excluded = {"backend": True, "replay": {"min_gain": True}}
+    payload = config.model_dump(mode="json", exclude=excluded)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

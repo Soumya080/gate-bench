@@ -23,6 +23,7 @@ BACKEND = Backend(
     model="m",
     concurrency=2,
     structured_output="json_schema",
+    dtype="float16",
 )
 SAMPLING = Sampling(temperature=0.8, top_p=1.0, max_tokens=48)
 

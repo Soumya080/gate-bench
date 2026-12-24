@@ -4,6 +4,9 @@ Each case has a probability p of being answered correctly by the baseline. p ~ B
 base_accuracy and std difficulty_spread. An edit with true effect d moves every case by the same
 affine map, so the mean moves by exactly d and p stays in [0, 1]:
   d > 0: p + d (1 - p) / (1 - mean)      d < 0: p (1 + d / mean)
+With heterogeneity h > 0, a candidate first redraws p for a fraction h of cases (a fresh draw from
+the baseline's own distribution), so it helps some cases and hurts others. The redraw adds nothing
+to the mean, so the true effect is still d. h = 0 moves every case in the direction of d.
 Each run of a case is a fresh draw with probability run_noise, else the case's fixed draw, which
 all prompts share. Either way the chance of being correct is p.
 """
@@ -33,6 +36,7 @@ class Scenario(_Strict):
     run_noise: float = Field(ge=0, le=1)
     effects: list[EffectComponent] = Field(min_length=1)  # mixture of normals
     candidates_per_round: PositiveInt
+    heterogeneity: float = Field(default=0.0, ge=0, le=1)  # fraction of cases redrawn per edit
     overfit_bump: float = Field(ge=-1, le=1)
     seen: bool  # candidates are also gated on the cases their proposer saw
     seen_per_candidate: int = Field(ge=0)
@@ -40,7 +44,6 @@ class Scenario(_Strict):
     validation: PositiveInt
     samples: PositiveInt
     seed_validation_runs: PositiveInt
-    improve_threshold: float = Field(default=0.0, ge=0)
 
     @model_validator(mode="after")
     def spread_fits(self) -> "Scenario":
@@ -94,7 +97,7 @@ class SyntheticRun:
         self.mean = scenario.base_accuracy
         self.round_index = 0
         self.baseline_id = "base"
-        self.pending: dict[str, tuple[float, float, float]] = {}
+        self.pending: dict[str, tuple[float, float, float, dict[str, np.ndarray]]] = {}
 
     def _beta(self) -> tuple[float, float] | None:
         m, sd = self.scenario.base_accuracy, self.scenario.difficulty_spread
@@ -145,8 +148,10 @@ class SyntheticRun:
 
         seen = s.seen_per_candidate if s.seen else 0
         start = np.concatenate([self.start["gate"], self._failed_cases(rng, seen * len(ids))])
-        base = {split: self.shift + self.scale * p for split, p in self.start.items()}
-        base["gate"] = self.shift + self.scale * start
+        starts = {"gate": start, "validation": self.start["validation"]}
+        base = {split: self.shift + self.scale * p for split, p in starts.items()}
+        # Its own generator, so h = 0 leaves every other draw untouched.
+        redraw_rng = np.random.default_rng([*self.key, self.round_index, 0, 0, 1])
         fixed_gate = np.concatenate([self.fixed["gate"], rng.random(seen * len(ids))])
         pool_order = rng.permutation(s.gate_pool)
 
@@ -156,12 +161,28 @@ class SyntheticRun:
             shift, scale = self._move(float(effect))
             own = np.arange(s.gate_pool + j * seen, s.gate_pool + (j + 1) * seen)
             streams[cid] = np.concatenate([own, pool_order])
-            for split, p in base.items():
-                probabilities[split][cid] = np.clip(shift + scale * p, 0, 1)
+            own_starts = starts
+            if s.heterogeneity > 0:
+                own_starts = {
+                    split: np.where(
+                        redraw_rng.random(len(p)) < s.heterogeneity,
+                        self._difficulty(redraw_rng, len(p)),
+                        p,
+                    )
+                    for split, p in starts.items()
+                }
+            for split, p in own_starts.items():
+                before_edit = self.shift + self.scale * p
+                probabilities[split][cid] = np.clip(shift + scale * before_edit, 0, 1)
             # The bump exists only on this candidate's own seen cases.
             gate_p = probabilities["gate"][cid]
             gate_p[own] = np.clip(gate_p[own] + s.overfit_bump, 0, 1)
-            self.pending[cid] = (shift, scale, float(effect))
+            # What persists if accepted: the gate pool and validation cases, not seen cases.
+            kept = {
+                "gate": own_starts["gate"][: s.gate_pool],
+                "validation": own_starts["validation"],
+            }
+            self.pending[cid] = (shift, scale, float(effect), kept)
 
         return SyntheticRound(
             scenario=s,
@@ -177,7 +198,7 @@ class SyntheticRun:
     def advance(self, accepted: str | None) -> None:
         if accepted is None:
             return
-        shift, scale, effect = self.pending[accepted]
+        shift, scale, effect, self.start = self.pending[accepted]
         self.shift, self.scale = shift + scale * self.shift, scale * self.scale
         self.mean += effect
         self.baseline_id = accepted

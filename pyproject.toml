@@ -40,3 +40,5 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = ["slow: statistical theory tests; run with `pytest -m slow`, or `pytest -m ''` for all"]

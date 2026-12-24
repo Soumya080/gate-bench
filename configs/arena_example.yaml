@@ -2,6 +2,7 @@
 seed: 0
 runs: 200
 rounds: 5
+min_gain: 0.0  # a false accept has true effect <= this
 
 gates:
   - {rule: noise_floor, n: 100, r: 3}
@@ -18,6 +19,7 @@ scenarios:
       - {weight: 0.7, mean: 0.0, sd: 0.01}
       - {weight: 0.3, mean: 0.02, sd: 0.01}
     candidates_per_round: 10
+    heterogeneity: 0.0      # fraction of cases an edit redraws (0: every case moves the same way)
     overfit_bump: 0.2       # added on a candidate's own seen cases only
     seen: true
     seen_per_candidate: 20
@@ -25,4 +27,3 @@ scenarios:
     validation: 1000
     samples: 3
     seed_validation_runs: 5
-    improve_threshold: 0.0  # improves if effect > this; harms if effect < minus this

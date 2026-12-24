@@ -58,3 +58,15 @@ def test_rejects_settings_that_do_not_fit(change: dict) -> None:
 def test_rejects_unknown_keys() -> None:
     with pytest.raises(ValidationError):
         Config.model_validate({**profile("smoke").model_dump(), "typo": 1})
+
+
+def test_setting_min_gain_later_keeps_the_hash() -> None:
+    config = profile("pilot")
+    replay = config.replay.model_copy(update={"min_gain": 0.01})
+    assert config_hash(config.model_copy(update={"replay": replay})) == config_hash(config)
+
+
+def test_vllm_must_be_float16() -> None:
+    backend = profile("pilot").backend.model_dump()
+    with pytest.raises(ValidationError, match="float16"):
+        type(profile("pilot").backend).model_validate({**backend, "dtype": None})

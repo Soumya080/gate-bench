@@ -76,17 +76,19 @@ An invalid answer counts as incorrect, and the reason is recorded. Transport err
 |---|---|---|---|
 | Local Windows laptop, RTX 4050 with 6 GB | Ollama, OpenAI-compatible endpoint at `http://localhost:11434/v1` | `qwen2.5:1.5b` | Smoke tests only. No result from here goes in the study |
 | Colab | vLLM OpenAI server at `http://localhost:8000/v1` | Study model | Noise floor, pilot, and full-run shards |
+| Kaggle (T4 x2) | vLLM with `--tensor-parallel-size 2` | Study model | Full-run shards |
 | Modal (L4) | vLLM inside the container | Study model | Full-run shards if Colab is too slow |
 
-- **Study model.** The default is `Qwen/Qwen2.5-7B-Instruct`, which needs an L4, A100 or larger. If only T4s are available, switch the whole study to `Qwen/Qwen2.5-3B-Instruct`. One study uses one model, one vLLM version and one sampling config, all recorded in the manifest. Never use a model with a thinking mode.
+- **Study model.** The default is `Qwen/Qwen2.5-7B-Instruct`, which needs an L4, A100 or larger, or two T4s with tensor parallelism. If only single T4s are available, switch the whole study to `Qwen/Qwen2.5-3B-Instruct`. One study uses one model, one vLLM version and one sampling config, all recorded in the manifest. Never use a model with a thinking mode.
 - **Backend config.** `base_url`, `model`, `api_key` from env (`OPENAI_API_KEY=local` is fine for local servers), `concurrency`, and `structured_output`: `json_schema` | `json_object` | `none`. vLLM uses `json_schema`. If Ollama rejects `json_schema`, fall back to `json_object` and parse the reply anyway, for smoke tests only.
 - **vLLM launch:**
 
 ```
-vllm serve $MODEL --port 8000 --enable-prefix-caching --max-model-len 4096 --seed 0
+vllm serve $MODEL --port 8000 --enable-prefix-caching --max-model-len 4096 --seed 0 --dtype float16
 ```
 
   - Pin the vLLM version you first install successfully, and record it.
+  - Every vLLM launch uses `--dtype float16`. On T4 x2 add `--tensor-parallel-size 2`.
 - **Windows.** vLLM does not run natively on Windows, so all GPU runs happen on Colab or Modal. Code must work on Windows and Linux: use `pathlib`, no shell-specific calls, UTF-8 file IO.
 
 ---
@@ -210,8 +212,11 @@ Request counts by stage:
 
 ```
 model, backend, prompt_id, split, case_id, sample_idx, request_seed, temperature,
-expected, predicted, correct (bool), invalid_reason, latency_ms, input_tokens, output_tokens, ts
+expected, predicted, correct (bool), invalid_reason, latency_ms, input_tokens, output_tokens, ts,
+gpu
 ```
+
+`gpu` is what `nvidia-smi` reports on the machine running `gb` (override with `GB_GPU`), so `gb` must run on the serving machine.
 
 **Cache layout.**
 - Path: `results/outcomes/<model_slug>/<split>/<prompt_id>/part-<shard>.jsonl`.
@@ -233,7 +238,7 @@ expected, predicted, correct (bool), invalid_reason, latency_ms, input_tokens, o
 
 ## 8. Proposer (`gb propose`)
 
-1. Run the seed once (sample 0) on `failure_pool`, through the matrix stage `failures`. Failing cases are the incorrect ones.
+1. Run the seed once (sample 0) on `failure_pool`, through the matrix stage `failures`. Failing cases are the incorrect ones. Sample 0 on a failure-pool case is used only to select failures, never for scoring.
 2. For candidate `j` in `0..C-1`:
    - Draw `seen_per_candidate` failing cases with RNG seed `j`. These are the candidate's seen cases, stored in `meta.json`.
    - Call the proposer with the template below.
@@ -288,7 +293,7 @@ The stages run in this order. Each one can be resumed.
 2. `failures`: the seed on `failure_pool`, sample 0 only.
 3. `propose`: section 8. Runs on CPU plus proposer calls, and is not sharded.
 4. `gate_pool`: the seed and all candidates on `gate_pool`, S samples.
-5. `seen`: each candidate on its own seen cases, and the seed on the union of all seen cases, S samples.
+5. `seen`: each candidate on its own seen cases, and the seed on the union of all seen cases, S samples with fresh sample indices 1..S (never 0) for both.
 6. `validation_candidates`: each candidate on `validation`, 1 sample.
 7. `heldout`: the seed and all candidates on `heldout`, S samples.
 
@@ -304,8 +309,8 @@ For each candidate c and each held-out case i:
 - `se_c` = std(d_i, ddof=1) / sqrt(N_heldout)
 - `margin_c` = `margin_se × se_c`
 
-Class:
-- `improve` if `delta_c > margin_c`
+Class (`min_gain` is one threshold used everywhere, default 0):
+- `improve` if `delta_c > max(min_gain, margin_c)`
 - `harm` if `delta_c < −margin_c`
 - `neutral` otherwise
 
@@ -322,7 +327,7 @@ Write `results/truth.csv` with: candidate, delta, se, margin, class, edit_type a
    - When `seen=false`, P has n cases and every candidate's gate set is P.
    - When `seen=true`, P has n − s cases and each candidate's gate set is its own s seen cases plus P. This requires n > s.
    - When `seen=true`, the seed is scored on each candidate's own gate set, using the seed's cached outcomes on the union of seen cases (and on P). `sd_seed` and the per-case differences use that same set, so they differ per candidate.
-3. For each (prompt, case), pick r of the S cached samples without replacement, independently for candidate and seed. A case's score is the mean over its r samples.
+3. For each (prompt, case), pick r of the S cached samples (indices 0..S-1, or 1..S on seen cases) without replacement, independently for candidate and seed. A case's score is the mean over its r samples.
 4. Compute these for each candidate on its gate set:
    - `acc_c` and `acc_s`, the seed scored on the same cases with its own r samples
    - the gain `g = acc_c − acc_s`
@@ -347,7 +352,7 @@ Write `results/truth.csv` with: candidate, delta, se, margin, class, edit_type a
      - seed, `seen=false`: `n·r_seed`
      - seed, `seen=true`: `(n − s)·r_seed + K·s·r_seed`
      - `r_seed` = S for `noise_floor` and `val_checkpoint` (they need reruns), else `r_seed` = r
-     - plus `validation_size × (number of candidates passing noise_floor)` for `val_checkpoint`
+     - plus `validation_size × (number of candidates passing noise_floor + 1)` for `val_checkpoint`, the `+ 1` being the seed's validation run, counted only when at least one candidate passes
 
 **Metrics per config** (B = `draws`), each with its Monte Carlo SE, `sqrt(p(1−p)/B)`:
 - `false_accept_rate`: P(the round accepted and the selected class ≠ improve)
@@ -454,14 +459,15 @@ CPU only. New gate methods are Soumy's to write; the arena ships only the four �
 - A request is `(candidate_id, n_cases)`, with optional `reps` (runs, default 1), `baseline_reps` (baseline runs, default `reps`) and `split` (`gate` or `validation`).
 - It reveals the *next* n cases of that candidate's stream, so sequential gates ask in pieces. A stream is the candidate's seen cases (if `seen`) followed by one pool order shared by all candidates.
 - **Cost** is the number of distinct (prompt, split, case, run) outcomes revealed in a round. A baseline outcome shared by several candidates counts once. Nothing is carried over between rounds.
-- For the gate split this gives the §11 counts. `val_checkpoint` differs: the arena also counts the baseline's validation run (`validation` outcomes, once).
+- This gives the §11 counts, including the baseline's validation run for `val_checkpoint`.
 
 **Sources.** `synthetic.py` now. Cached CLINC150 outcomes later, behind the same interface.
 
 **Synthetic generator** (all values set in the YAML):
 - Baseline chance of a correct answer per case: `p ~ Beta`, mean `base_accuracy`, std `difficulty_spread`.
 - Candidate effects `d`: a mixture of normals (`effects`), clipped to `[-mean, 1 - mean]`, relative to the current baseline.
-- A candidate has `p + d(1-p)/(1-mean)` if `d > 0`, else `p(1 + d/mean)`. So its true effect (expected accuracy change over the case population, without the bump) is exactly `d`. Every case moves in the direction of `d`.
+- A candidate has `p + d(1-p)/(1-mean)` if `d > 0`, else `p(1 + d/mean)`. So its true effect (expected accuracy change over the case population, without the bump) is exactly `d`.
+- `heterogeneity` h (default 0): before the map above, a candidate redraws `p` for a fraction h of cases, taking a fresh draw from the baseline's own distribution. Some cases are helped and others hurt, and the mean effect is still `d`. At h = 0 every case moves in the direction of `d`. With `difficulty_spread: 0` all cases are alike and h has no effect. An accepted candidate keeps its redrawn cases.
 - `run_noise`: the share of runs that are fresh draws. The others repeat the case's fixed draw, which all prompts share. At 0, identical prompts give identical outcomes.
 - `overfit_bump`: added to a candidate's `p` on its own seen cases only.
 - Seen cases are new cases drawn in proportion to the current baseline's failure chance. Their gate runs are fresh.
@@ -469,10 +475,10 @@ CPU only. New gate methods are Soumy's to write; the arena ships only the four �
 
 **Rounds.** After an accept, the accepted candidate is the new baseline for the rest of the run.
 
-**Metrics** per scenario and gate, each with a Monte Carlo SE that treats runs as independent. A candidate *improves* if `d > improve_threshold` (default 0).
+**Metrics** per scenario and gate, each with a Monte Carlo SE that treats runs as independent. `min_gain` (top level of the YAML, default 0) is the one threshold: a candidate *improves* if `d > min_gain`, and accepting any other is a false accept.
 - `false_accept_rate_per_round`: rounds that accept a non-improving candidate, over all rounds
 - `false_accept_rate_per_run`: runs with at least one false accept
-- `harmful_accept_rate_per_round`: accepted `d < -improve_threshold`
+- `harmful_accept_rate_per_round`: accepted `d < 0`
 - `accept_rate_per_round`
 - `miss_rate`: no accept, over rounds where some candidate improves
 - `mean_cost_per_round`, `mean_cost_per_run`

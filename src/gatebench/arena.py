@@ -152,8 +152,8 @@ class Totals:
     gain: np.ndarray  # sum of the true effects of accepted edits
 
 
-def play(gate: Gate, source: Source, runs: int, rounds: int, threshold: float, seed: int) -> Totals:
-    """`runs` independent runs of `rounds` rounds. An edit improves if its effect > threshold."""
+def play(gate: Gate, source: Source, runs: int, rounds: int, min_gain: float, seed: int) -> Totals:
+    """`runs` independent runs of `rounds` rounds. An edit improves if its effect > min_gain."""
     totals = {name: np.zeros(runs) for name in Totals.__dataclass_fields__}
     for run_index in range(runs):
         run = source.start_run(run_index)
@@ -161,7 +161,7 @@ def play(gate: Gate, source: Source, runs: int, rounds: int, threshold: float, s
             data = run.next_round()
             rng = np.random.default_rng([seed, run_index, round_index])
             accepted, cost = play_round(gate, data, rng)
-            improvable = any(e > threshold for e in data.true_effects.values())
+            improvable = any(e > min_gain for e in data.true_effects.values())
             totals["rounds"][run_index] += 1
             totals["cost"][run_index] += cost
             totals["improvable"][run_index] += improvable
@@ -170,8 +170,8 @@ def play(gate: Gate, source: Source, runs: int, rounds: int, threshold: float, s
             else:
                 effect = data.true_effects[accepted]
                 totals["accepts"][run_index] += 1
-                totals["false_accepts"][run_index] += effect <= threshold
-                totals["harmful_accepts"][run_index] += effect < -threshold
+                totals["false_accepts"][run_index] += effect <= min_gain
+                totals["harmful_accepts"][run_index] += effect < 0
                 totals["gain"][run_index] += effect
             run.advance(accepted)
     return Totals(**totals)

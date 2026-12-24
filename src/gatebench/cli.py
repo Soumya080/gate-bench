@@ -12,6 +12,7 @@ from gatebench.client import (
     RequestRejected,
     TransportError,
     ask,
+    detect_gpu,
     make_http,
     probe_server,
     request_seed,
@@ -26,8 +27,9 @@ from gatebench.data import (
     read_manifest,
     record_server,
 )
-from gatebench.matrix import noise_floor_items, parse_shard, run_items
+from gatebench.matrix import STAGES, Study, parse_shard, run_stages
 from gatebench.prompts import list_prompts, load_labels, load_prompt
+from gatebench.propose import proposer_from_env
 from gatebench.scenarios import load_arena_config, run_arena
 
 
@@ -61,27 +63,40 @@ async def _serve_check(args: argparse.Namespace) -> None:
                       "answer": asdict(answer)}, indent=2))  # fmt: skip
 
 
-async def _matrix(args: argparse.Namespace) -> None:
+async def _matrix(args: argparse.Namespace, stages: tuple[str, ...]) -> None:
     config, labels, splits, data_sha256, seed_id = _study(args)
     _check_pools(args.data, config, splits)
-    pools = build_pools(splits, config)
-    items = noise_floor_items(seed_id, pools["validation"], config.seed_validation_runs)
+    study = Study(
+        config=config,
+        labels=labels,
+        rows={row["id"]: row for rows in splits.values() for row in rows},
+        pools=build_pools(splits, config),
+        seed_id=seed_id,
+        results_dir=args.results,
+    )
+    failed = 0
+
+    def report(stage: str, stats: dict) -> None:
+        nonlocal failed
+        failed += stats.get("transport_failures", 0)
+        print(json.dumps({"stage": stage, **stats}), flush=True)
+
     async with make_http() as http:
         check_manifest(args.results, config, data_sha256, await probe_server(http, config.backend))
-        stats = await run_items(
-            items,
+        finished = await run_stages(
+            study,
+            stages,
             http=http,
-            config=config,
-            labels=labels,
-            prompts={seed_id: load_prompt(args.results, seed_id)},
-            rows={row["id"]: row for row in splits["validation"]},
-            model_dir=args.results / "outcomes" / model_slug(config.backend.model),
+            proposer=proposer_from_env(config.backend),
             shard=parse_shard(args.shard),
             max_requests=args.max_requests,
+            gpu=detect_gpu(),
+            report=report,
         )
-    print(json.dumps(asdict(stats), indent=2))
-    if stats.transport_failures:
+    if failed:
         raise RuntimeError("some calls failed and were not recorded; run again to retry them")
+    if not finished:
+        print("stopped early; run again to continue")
 
 
 def _check_pools(data_dir: Path, config: Config, splits: dict) -> None:
@@ -108,9 +123,14 @@ def _parser() -> argparse.ArgumentParser:
         "serve-check", parents=[paths], help="send one case and record the server"
     ).add_argument("--profile", choices=("smoke", "pilot", "full"))
     matrix = commands.add_parser("matrix", parents=[paths, profile], help="run model calls")
-    matrix.add_argument("--stage", choices=("noise_floor",), required=True)
+    matrix.add_argument("--stage", choices=STAGES, help="default: every stage, in order")
     matrix.add_argument("--shard", default="0/1", metavar="i/N")
     matrix.add_argument("--max-requests", type=int)
+    propose = commands.add_parser(
+        "propose", parents=[paths, profile], help="generate the candidates (not sharded)"
+    )
+    propose.add_argument("--max-requests", type=int)
+    propose.set_defaults(shard="0/1", stage="propose")
     commands.add_parser("consolidate", parents=[paths], help="write one Parquet file per split")
     arena = commands.add_parser("arena", help="play gates on synthetic scenarios (CPU)")
     arena.add_argument("--config", type=Path, required=True)
@@ -128,10 +148,10 @@ def _run(args: argparse.Namespace) -> None:
         # Without --profile, use the one the results directory was prepared for.
         args.profile = args.profile or read_manifest(args.results)["profile"]
         asyncio.run(_serve_check(args))
-    elif args.command == "matrix":
+    elif args.command in ("matrix", "propose"):
         if args.max_requests is not None and args.max_requests < 0:
             raise ValueError("--max-requests cannot be negative")
-        asyncio.run(_matrix(args))
+        asyncio.run(_matrix(args, (args.stage,) if args.stage else STAGES))
     elif args.command == "arena":
         table = run_arena(load_arena_config(args.config))
         args.out.mkdir(parents=True, exist_ok=True)

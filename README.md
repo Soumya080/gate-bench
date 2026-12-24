@@ -10,7 +10,8 @@ uv run gb serve-check
 uv run gb matrix --profile smoke --stage noise_floor
 uv run gb consolidate
 uv run gb arena --config configs/arena_example.yaml
-uv run pytest -q
+uv run pytest -q            # fast tests
+uv run pytest -q -m ''      # all, including the slow theory tests
 uv run ruff check
 uv run ruff format --check
 ```
@@ -20,7 +21,10 @@ prompt from the pinned clone in `third_party/`.
 
 One results directory holds one profile. To prepare a second profile, pass `--results <dir>`.
 
-Colab: `runners/colab_run.ipynb`.
+GPU runs: `runners/colab_run.ipynb` and `runners/kaggle_run.ipynb`.
+
+`gb matrix --profile X` runs every stage; `gb propose` runs the proposer alone. To use another
+proposer set `PROPOSER_BASE_URL`, `PROPOSER_MODEL` and `PROPOSER_API_KEY`.
 
 Smoke needs Ollama with `qwen2.5:1.5b`.
 

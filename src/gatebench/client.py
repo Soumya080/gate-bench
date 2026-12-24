@@ -4,7 +4,9 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -119,32 +121,61 @@ async def ask(
     if (fmt := response_format(backend.structured_output, labels)) is not None:
         payload["response_format"] = fmt
     url = f"{backend.base_url.rstrip('/')}/chat/completions"
+    body, latency_ms = await post_chat(http, url, payload, backoff)
+    predicted, invalid_reason = parse_response(body, labels)
+    usage = body.get("usage") or {}
+    return Answer(
+        predicted,
+        invalid_reason,
+        latency_ms,
+        usage.get("prompt_tokens"),
+        usage.get("completion_tokens"),
+    )
 
+
+async def post_chat(
+    http: httpx.AsyncClient,
+    url: str,
+    payload: dict[str, Any],
+    backoff: float = 1.0,
+    headers: dict[str, str] | None = None,
+    timeout: float = TIMEOUT_SECONDS,
+) -> tuple[dict, float]:
+    """(body, latency_ms). Retries transport errors and 5xx; a 4xx raises RequestRejected."""
     for attempt in range(RETRIES + 1):
         started = time.perf_counter()
         try:
-            response = await http.post(url, json=payload)
+            response = await http.post(url, json=payload, headers=headers, timeout=timeout)
             if response.status_code >= 500:
                 failure = f"HTTP {response.status_code}"
             elif response.status_code >= 400:
                 raise RequestRejected(f"HTTP {response.status_code}: {response.text[:500]}")
             else:
                 body = response.json()
-                latency_ms = round(1000 * (time.perf_counter() - started), 1)
-                predicted, invalid_reason = parse_response(body, labels)
-                usage = body.get("usage") or {}
-                return Answer(
-                    predicted,
-                    invalid_reason,
-                    latency_ms,
-                    usage.get("prompt_tokens"),
-                    usage.get("completion_tokens"),
-                )
+                return body, round(1000 * (time.perf_counter() - started), 1)
         except (httpx.TransportError, json.JSONDecodeError) as exc:
             failure = type(exc).__name__
         if attempt < RETRIES:
             await asyncio.sleep(backoff * 2**attempt)
     raise TransportError(failure)
+
+
+def detect_gpu() -> str:
+    """The GPU of this machine, which must be the one serving. GB_GPU overrides."""
+    if name := os.environ.get("GB_GPU"):
+        return name
+    try:
+        done = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    names = Counter(line.strip() for line in done.stdout.splitlines() if line.strip())
+    return ", ".join(f"{count}x {name}" for name, count in names.items()) or "unknown"
 
 
 async def probe_server(http: httpx.AsyncClient, backend: Backend) -> dict[str, Any]:
@@ -168,4 +199,5 @@ async def probe_server(http: httpx.AsyncClient, backend: Backend) -> dict[str, A
         "backend": backend.name,
         "vllm_version": version,
         "structured_output": backend.structured_output,
+        "dtype": backend.dtype,
     }
