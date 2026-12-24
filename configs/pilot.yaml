@@ -35,3 +35,4 @@ backend:
   concurrency: 32
   structured_output: json_schema
   dtype: float16
+  max_model_len: 8192

@@ -84,10 +84,11 @@ An invalid answer counts as incorrect, and the reason is recorded. Transport err
 - **vLLM launch:**
 
 ```
-vllm serve $MODEL --port 8000 --enable-prefix-caching --max-model-len 4096 --seed 0 --dtype float16
+vllm serve $MODEL --port 8000 --enable-prefix-caching --max-model-len 8192 --seed 0 --dtype float16
 ```
 
   - Pin the vLLM version you first install successfully, and record it.
+  - `--max-model-len` is `backend.max_model_len` in the profile config, on Colab, Kaggle and Modal alike. It is recorded in the manifest and checked against what vLLM reports.
   - Every vLLM launch uses `--dtype float16`. On T4 x2 add `--tensor-parallel-size 2`.
 - **Windows.** vLLM does not run natively on Windows, so all GPU runs happen on Colab or Modal. Code must work on Windows and Linux: use `pathlib`, no shell-specific calls, UTF-8 file IO.
 
@@ -242,7 +243,7 @@ gpu
 2. For candidate `j` in `0..C-1`:
    - Draw `seen_per_candidate` failing cases with RNG seed `j`. These are the candidate's seen cases, stored in `meta.json`.
    - Call the proposer with the template below.
-3. **Proposer backend.**
+3. **Proposer backend.** `gb propose --dry-run` prints the prompt's token count from the server's `/tokenize` endpoint, without calling the model.
    - Default: the same server and model, at temperature 1.0.
    - Optional: any OpenAI-compatible endpoint (`PROPOSER_BASE_URL`, `PROPOSER_MODEL`, `PROPOSER_API_KEY`).
    - Record which one was used.

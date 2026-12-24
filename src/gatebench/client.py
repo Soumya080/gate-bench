@@ -184,7 +184,7 @@ async def probe_server(http: httpx.AsyncClient, backend: Backend) -> dict[str, A
     try:
         models = await http.get(f"{base}/models")
         models.raise_for_status()
-        served = [model["id"] for model in models.json()["data"]]
+        cards = {model["id"]: model for model in models.json()["data"]}
         version = None
         if backend.name == "vllm":
             reply = await http.get(f"{base.removesuffix('/v1')}/version")
@@ -192,12 +192,19 @@ async def probe_server(http: httpx.AsyncClient, backend: Backend) -> dict[str, A
             version = reply.json()["version"]
     except httpx.HTTPError as exc:
         raise RuntimeError(f"cannot reach the {backend.name} server at {base}: {exc}") from exc
-    if backend.model not in served:
-        raise RuntimeError(f"{base} serves {served}, not {backend.model}")
+    if backend.model not in cards:
+        raise RuntimeError(f"{base} serves {list(cards)}, not {backend.model}")
+    # vLLM reports the length it was launched with.
+    served_len = cards[backend.model].get("max_model_len")
+    if backend.name == "vllm" and served_len not in (None, backend.max_model_len):
+        raise RuntimeError(
+            f"vLLM runs with --max-model-len {served_len}, the config says {backend.max_model_len}"
+        )
     return {
         "model": backend.model,
         "backend": backend.name,
         "vllm_version": version,
         "structured_output": backend.structured_output,
         "dtype": backend.dtype,
+        "max_model_len": backend.max_model_len,
     }

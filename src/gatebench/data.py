@@ -107,7 +107,7 @@ def study_fields(config: Config, data_sha256: dict[str, str]) -> dict[str, Any]:
     }
 
 
-SERVER_FIELDS = ("model", "backend", "vllm_version", "structured_output", "dtype")
+SERVER_FIELDS = ("model", "backend", "vllm_version", "structured_output", "dtype", "max_model_len")
 
 
 def read_manifest(results_dir: Path) -> dict[str, Any]:

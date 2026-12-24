@@ -23,7 +23,8 @@ One results directory holds one profile. To prepare a second profile, pass `--re
 
 GPU runs: `runners/colab_run.ipynb` and `runners/kaggle_run.ipynb`.
 
-`gb matrix --profile X` runs every stage; `gb propose` runs the proposer alone. To use another
+`gb matrix --profile X` runs every stage; `gb propose` runs the proposer alone, and
+`gb propose --dry-run --profile X` counts its prompt tokens (needs a running vLLM). To use another
 proposer set `PROPOSER_BASE_URL`, `PROPOSER_MODEL` and `PROPOSER_API_KEY`.
 
 Smoke needs Ollama with `qwen2.5:1.5b`.

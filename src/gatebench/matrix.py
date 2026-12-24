@@ -18,6 +18,7 @@ from gatebench.propose import (
     Candidate,
     Proposer,
     accepted,
+    draw_seen_cases,
     is_complete,
     load_candidates,
     propose,
@@ -235,6 +236,31 @@ def seed_failures(study: Study) -> list[tuple[str, str, str, str | None]]:
         for case in pool
         if not first[case]["correct"]
     ]
+
+
+def dry_run_cases(study: Study) -> tuple[str, list[list[tuple[str, str, str | None]]]]:
+    """The failure lists to size the proposer prompt with, and where they came from.
+
+    Real seen cases if stage `failures` is done. Before that, a stand-in that errs on the long
+    side: the longest failure-pool texts, each with the longest intent id as the wrong answer.
+    """
+    size = study.config.seen_per_candidate
+    try:
+        failures = seed_failures(study)
+    except RuntimeError:
+        longest_label = max(study.labels, key=len)
+        rows = [study.rows[case] for case in study.pools["failure_pool"]]
+        rows.sort(key=lambda row: len(row["input"]["text"]), reverse=True)
+        cases = [
+            (row["input"]["text"], row["expected"]["intent"], longest_label) for row in rows[:size]
+        ]
+        return "stand-in: longest failure-pool cases", [cases]
+    by_id = {case: (text, expected, predicted) for case, text, expected, predicted in failures}
+    lists = [
+        [by_id[case] for case in draw_seen_cases(list(by_id), size, j)]
+        for j in range(study.config.candidates)
+    ]
+    return "seed failures", lists
 
 
 async def run_stages(

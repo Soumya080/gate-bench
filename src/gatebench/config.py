@@ -50,11 +50,14 @@ class Backend(_Strict):
     concurrency: PositiveInt
     structured_output: Literal["json_schema", "json_object", "none"]
     dtype: Literal["float16"] | None = None  # vLLM launch dtype
+    max_model_len: PositiveInt | None = None  # vLLM launch --max-model-len
 
     @model_validator(mode="after")
     def vllm_is_float16(self) -> Self:
         if self.name == "vllm" and self.dtype != "float16":
             raise ValueError("vllm backends must set dtype: float16")
+        if self.name == "vllm" and self.max_model_len is None:
+            raise ValueError("vllm backends must set max_model_len")
         return self
 
 

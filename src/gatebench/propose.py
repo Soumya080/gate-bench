@@ -23,7 +23,7 @@ MAX_DESCRIPTION_CHARS = 300
 RETRIES = 3
 ATTEMPTS_PER_CANDIDATE = 3  # at most 3C attempts
 TEMPERATURE = 1.0
-# Fits a full instructions rewrite, and keeps prompt plus reply under --max-model-len 4096.
+# Fits a full instructions rewrite. Prompt plus reply must stay under --max-model-len.
 MAX_TOKENS = 1200
 TIMEOUT_SECONDS = 180.0
 
@@ -154,6 +154,47 @@ def draw_seen_cases(failing_ids: list[str], size: int, j: int) -> list[str]:
         )
     chosen = np.random.default_rng(j).choice(len(failing_ids), size=size, replace=False)
     return [failing_ids[i] for i in chosen]
+
+
+async def count_tokens(http: httpx.AsyncClient, proposer: Proposer, prompt: str) -> int:
+    """Tokens of the prompt as a chat message, by the served model's tokenizer (vLLM /tokenize)."""
+    root = proposer.base_url.rstrip("/").removesuffix("/v1")
+    payload = {"model": proposer.model, "messages": [{"role": "user", "content": prompt}]}
+    headers = {"Authorization": f"Bearer {proposer.api_key}"} if proposer.api_key else None
+    try:
+        response = await http.post(f"{root}/tokenize", json=payload, headers=headers)
+        response.raise_for_status()
+        return response.json()["count"]
+    except httpx.HTTPError as exc:
+        raise RuntimeError(
+            f"no token count from {root}/tokenize (vLLM has it, Ollama does not): {exc}"
+        ) from exc
+
+
+async def dry_run(
+    http: httpx.AsyncClient,
+    config: Config,
+    proposer: Proposer,
+    results_dir: Path,
+    seed_id: str,
+    case_lists: list[list[tuple[str, str, str | None]]],
+) -> dict[str, Any]:
+    """Token count of the largest of the prompts built from these failure lists."""
+    instructions, intents = load_prompt_files(results_dir / "prompts" / seed_id)
+    tokens = 0
+    for cases in case_lists:
+        prompt = build_prompt(instructions, intents, failures_table(cases))
+        tokens = max(tokens, await count_tokens(http, proposer, prompt))
+    result = {
+        "model": proposer.model,
+        "prompts_counted": len(case_lists),
+        "prompt_tokens": tokens,
+        "reply_max_tokens": MAX_TOKENS,
+        "total": tokens + MAX_TOKENS,
+    }
+    if not proposer.external:
+        result["max_model_len"] = config.backend.max_model_len
+    return result
 
 
 # --- State: one entry per attempt, so a killed run resumes where it stopped ---

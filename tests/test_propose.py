@@ -12,12 +12,13 @@ from conftest import ROOT
 from gatebench.cache import consolidate, read_records
 from gatebench.config import load_config
 from gatebench.data import build_pools
-from gatebench.matrix import STAGES, Study, run_stages, stage_items
+from gatebench.matrix import STAGES, Study, dry_run_cases, run_stages, stage_items
 from gatebench.prompts import save_prompt
 from gatebench.propose import (
     Candidate,
     apply_edit,
     draw_seen_cases,
+    dry_run,
     failures_table,
     load_candidates,
     proposer_from_env,
@@ -237,3 +238,28 @@ def test_budget_stops_between_stages_and_resumes(tmp_path: Path) -> None:
 def test_candidate_stages_need_a_finished_proposal(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="gb propose"):
         run(fake_study(tmp_path), FakeBackend(), stages=("heldout",))
+
+
+def test_dry_run_only_tokenizes(tmp_path: Path) -> None:
+    study = fake_study(tmp_path)
+    paths = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200, json={"count": 100 + len(paths)})
+
+    async def count(case_lists: list) -> dict:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            proposer = proposer_from_env(SMOKE.backend, {})
+            return await dry_run(http, SMOKE, proposer, tmp_path, study.seed_id, case_lists)
+
+    source, case_lists = dry_run_cases(study)  # nothing has run yet
+    assert source.startswith("stand-in")
+    assert [len(cases) for cases in case_lists] == [SMOKE.seen_per_candidate]
+    run(study, FakeBackend(), stages=("failures",))
+    source, case_lists = dry_run_cases(study)
+    assert (source, len(case_lists)) == ("seed failures", SMOKE.candidates)
+    result = asyncio.run(count(case_lists))
+    assert result["prompt_tokens"] == 102  # the largest
+    assert result["total"] == 102 + result["reply_max_tokens"]
+    assert set(paths) == {"/tokenize"}

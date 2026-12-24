@@ -24,6 +24,7 @@ BACKEND = Backend(
     concurrency=2,
     structured_output="json_schema",
     dtype="float16",
+    max_model_len=8192,
 )
 SAMPLING = Sampling(temperature=0.8, top_p=1.0, max_tokens=48)
 
@@ -143,3 +144,17 @@ def test_probe_reads_model_and_vllm_version() -> None:
     assert asyncio.run(go(BACKEND))["vllm_version"] == "9.9"
     with pytest.raises(RuntimeError, match="not other"):
         asyncio.run(go(BACKEND.model_copy(update={"model": "other"})))
+
+
+def test_probe_refuses_a_different_max_model_len() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/version":
+            return httpx.Response(200, json={"version": "9.9"})
+        return httpx.Response(200, json={"data": [{"id": "m", "max_model_len": 4096}]})
+
+    async def go() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            await probe_server(http, BACKEND)
+
+    with pytest.raises(RuntimeError, match="max-model-len 4096"):
+        asyncio.run(go())

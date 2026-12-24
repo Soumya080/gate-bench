@@ -27,9 +27,9 @@ from gatebench.data import (
     read_manifest,
     record_server,
 )
-from gatebench.matrix import STAGES, Study, parse_shard, run_stages
+from gatebench.matrix import STAGES, Study, dry_run_cases, parse_shard, run_stages
 from gatebench.prompts import list_prompts, load_labels, load_prompt
-from gatebench.propose import proposer_from_env
+from gatebench.propose import dry_run, proposer_from_env
 from gatebench.scenarios import load_arena_config, run_arena
 
 
@@ -63,7 +63,7 @@ async def _serve_check(args: argparse.Namespace) -> None:
                       "answer": asdict(answer)}, indent=2))  # fmt: skip
 
 
-async def _matrix(args: argparse.Namespace, stages: tuple[str, ...]) -> None:
+def _load_study(args: argparse.Namespace) -> tuple[Study, dict[str, str]]:
     config, labels, splits, data_sha256, seed_id = _study(args)
     _check_pools(args.data, config, splits)
     study = Study(
@@ -74,6 +74,27 @@ async def _matrix(args: argparse.Namespace, stages: tuple[str, ...]) -> None:
         seed_id=seed_id,
         results_dir=args.results,
     )
+    return study, data_sha256
+
+
+async def _dry_run(args: argparse.Namespace) -> None:
+    study, _ = _load_study(args)
+    source, case_lists = dry_run_cases(study)
+    async with make_http() as http:
+        counted = await dry_run(
+            http,
+            study.config,
+            proposer_from_env(study.config.backend),
+            study.results_dir,
+            study.seed_id,
+            case_lists,
+        )
+    print(json.dumps({"failures": source, **counted}, indent=2))
+
+
+async def _matrix(args: argparse.Namespace, stages: tuple[str, ...]) -> None:
+    study, data_sha256 = _load_study(args)
+    config = study.config
     failed = 0
 
     def report(stage: str, stats: dict) -> None:
@@ -130,6 +151,9 @@ def _parser() -> argparse.ArgumentParser:
         "propose", parents=[paths, profile], help="generate the candidates (not sharded)"
     )
     propose.add_argument("--max-requests", type=int)
+    propose.add_argument(
+        "--dry-run", action="store_true", help="only count the proposer prompt's tokens"
+    )
     propose.set_defaults(shard="0/1", stage="propose")
     commands.add_parser("consolidate", parents=[paths], help="write one Parquet file per split")
     arena = commands.add_parser("arena", help="play gates on synthetic scenarios (CPU)")
@@ -148,6 +172,8 @@ def _run(args: argparse.Namespace) -> None:
         # Without --profile, use the one the results directory was prepared for.
         args.profile = args.profile or read_manifest(args.results)["profile"]
         asyncio.run(_serve_check(args))
+    elif args.command == "propose" and args.dry_run:
+        asyncio.run(_dry_run(args))
     elif args.command in ("matrix", "propose"):
         if args.max_requests is not None and args.max_requests < 0:
             raise ValueError("--max-requests cannot be negative")
